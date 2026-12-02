@@ -45,3 +45,37 @@ impl Host {
         self.outbox.push(Outbox { dst_chain, contract, selector, args, value });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_round_trips_and_remove_drops_the_key() {
+        let mut host = Host::default();
+        assert!(host.storage_get(b"k").is_none());
+        host.storage_set(b"k", b"v");
+        assert_eq!(host.storage_get(b"k"), Some(&b"v"[..]));
+        host.storage_set(b"k", b"w");
+        assert_eq!(host.storage_get(b"k"), Some(&b"w"[..]));
+        host.storage_remove(b"k");
+        assert!(host.storage_get(b"k").is_none());
+        host.storage_remove(b"k");
+    }
+
+    #[test]
+    fn emit_and_send_keep_insertion_order() {
+        let mut host = Host::default();
+        host.emit(vec![1]);
+        host.emit(vec![2, 3]);
+        host.send([1; 20], [2; 20], 7, vec![9], 3);
+        host.send([3; 20], [4; 20], 8, vec![], 0);
+        assert_eq!(host.events, vec![vec![1], vec![2, 3]]);
+        assert_eq!(host.outbox.len(), 2);
+        assert_eq!(host.outbox[0].selector, 7);
+        assert_eq!(host.outbox[0].args, vec![9]);
+        assert_eq!(host.outbox[0].value, 3);
+        assert_eq!(host.outbox[1].dst_chain, [3; 20]);
+        assert_eq!(host.outbox[1].contract, [4; 20]);
+    }
+}
