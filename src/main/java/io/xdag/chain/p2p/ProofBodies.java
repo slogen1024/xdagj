@@ -78,10 +78,18 @@ public final class ProofBodies {
     }
 
     public record Opened(Bytes32 inputHash, Bytes32 postStateRoot, Bytes32 outboxMapRoot, Bytes32 eventsRoot,
-            int status, long gasUsed) {
+            int status, long gasUsed, Bytes32 spentRoot) {
+
+        public Opened(Bytes32 inputHash, Bytes32 postStateRoot, Bytes32 outboxMapRoot, Bytes32 eventsRoot,
+                int status, long gasUsed) {
+            this(inputHash, postStateRoot, outboxMapRoot, eventsRoot, status, gasUsed, null);
+        }
 
         public Bytes32 digest() {
-            return ProofBodies.commitment(inputHash, postStateRoot, outboxMapRoot, eventsRoot, status, gasUsed);
+            return spentRoot == null
+                    ? ProofBodies.commitment(inputHash, postStateRoot, outboxMapRoot, eventsRoot, status, gasUsed)
+                    : ProofBodies.commitmentWithSpent(inputHash, postStateRoot, outboxMapRoot, eventsRoot, status,
+                            gasUsed, spentRoot);
         }
     }
 
@@ -227,23 +235,50 @@ public final class ProofBodies {
         return HashUtils.sha256(Bytes.wrap(buf.array()));
     }
 
+    /** v1 preimage plus the 32-byte spent-set root. CALL openings do not use this. */
+    public static Bytes32 commitmentWithSpent(Bytes32 inputHash, Bytes32 postStateRoot, Bytes32 outboxMapRoot,
+            Bytes32 eventsRoot, int status, long gasUsed, Bytes32 spentRoot) {
+        byte[] head = new byte[Bytes32.SIZE * 4 + 1 + Long.BYTES];
+        ByteBuffer buf = ByteBuffer.wrap(head);
+        buf.put(inputHash.toArray());
+        buf.put(postStateRoot.toArray());
+        buf.put(outboxMapRoot.toArray());
+        buf.put(eventsRoot.toArray());
+        buf.put((byte) status);
+        buf.putLong(gasUsed);
+        byte[] all = new byte[head.length + Bytes32.SIZE];
+        System.arraycopy(head, 0, all, 0, head.length);
+        System.arraycopy(spentRoot.toArray(), 0, all, head.length, Bytes32.SIZE);
+        return HashUtils.sha256(Bytes.wrap(all));
+    }
+
     public static byte[] encodeCommitment(Opened opened) {
-        ByteBuffer buf = ByteBuffer.allocate(Bytes32.SIZE * 4 + 1 + Long.BYTES);
+        int extra = opened.spentRoot() == null ? 0 : Bytes32.SIZE;
+        ByteBuffer buf = ByteBuffer.allocate(Bytes32.SIZE * 4 + 1 + Long.BYTES + extra);
         buf.put(opened.inputHash().toArray());
         buf.put(opened.postStateRoot().toArray());
         buf.put(opened.outboxMapRoot().toArray());
         buf.put(opened.eventsRoot().toArray());
         buf.put((byte) opened.status());
         buf.putLong(opened.gasUsed());
+        if (opened.spentRoot() != null) {
+            buf.put(opened.spentRoot().toArray());
+        }
         return buf.array();
     }
 
     public static Opened decodeCommitment(byte[] body) {
+        int v1 = Bytes32.SIZE * 4 + 1 + Long.BYTES;
         ByteBuffer buf = ByteBuffer.wrap(body);
-        if (buf.remaining() != Bytes32.SIZE * 4 + 1 + Long.BYTES) {
+        if (buf.remaining() != v1 && buf.remaining() != v1 + Bytes32.SIZE) {
             throw ChainCodec.malformed("commitment opening");
         }
-        return new Opened(read32(buf), read32(buf), read32(buf), read32(buf), buf.get() & 0xff, buf.getLong());
+        Opened opened = new Opened(read32(buf), read32(buf), read32(buf), read32(buf), buf.get() & 0xff, buf.getLong());
+        if (!buf.hasRemaining()) {
+            return opened;
+        }
+        return new Opened(opened.inputHash(), opened.postStateRoot(), opened.outboxMapRoot(), opened.eventsRoot(),
+                opened.status(), opened.gasUsed(), read32(buf));
     }
 
     public static byte[] encodeEvent(int index, Mmr mmr, byte[] event) {

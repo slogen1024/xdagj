@@ -750,7 +750,7 @@ verify(challenge):
 | **SP3** | 认证与仲裁 | BOND/UNBOND；锚定有效性与规范链；承诺链；终局 W；见证格式；E1/E2/E3 仲裁；**锁外预计算裁决缓存**；罚没；级联回滚 | SP1（与 SP2 并行） |
 | **SP4** | 订阅与 P2P | 订阅集合（含 `chain.subscribeAll` 过渡模式，D6）；`0x1B–0x1F` 消息；快照同步；证明拉取；交付规则 D；执行者只跑订阅链；多节点 devnet | SP2, SP3 |
 | **SP5** | 开发者面 | `chain_*` RPC；Rust SDK；客户端库；CLI；三个参考 DApp；文档 | SP4 |
-| SP6（v2） | 扩展 | 编织原子跨链锚定（ANCHOR flags.bit0）；BATCH 密度块；DA 采样 | v1 上线后 |
+| SP6（v2） | 扩展 | 编织原子跨链锚定（ANCHOR flags.bit0）；BATCH 密度块；DA 采样。代码已做，EVM 为子集：`2026-12-02-xdag-chain-sp6-v2-extensions-design.md`（另含 EVM 链、反 MEV、R5、R8） | v1 上线后 |
 
 顺序：SP0a → SP1 → SP2 / SP3（SP1 后可并行）→ SP4 → SP5；SP0b 与 SP1 并行。
 

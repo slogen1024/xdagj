@@ -76,16 +76,31 @@ public final class InputStreamBuilder {
         if (n > Integer.MAX_VALUE) {
             throw new IllegalStateException("call count");
         }
+        int callsFrom = out.size();
         for (int i = 0; i < n; i++) {
             InputRecord record = l1.getInput(chain, height, i);
             if (record == null) {
                 throw new IllegalStateException("missing input " + i);
             }
             ChainInput.Kind kind = record.kind() == ExtKind.CALL ? ChainInput.Kind.CALL
-                    : record.kind() == ExtKind.DEPLOY ? ChainInput.Kind.DEPLOY : ChainInput.Kind.OTHER;
+                    : record.kind() == ExtKind.DEPLOY ? ChainInput.Kind.DEPLOY
+                    : record.kind() == ExtKind.BATCH ? ChainInput.Kind.BATCH : ChainInput.Kind.OTHER;
             out.add(new ChainInput(out.size(), kind, record.blockHash(), record.status(), record.contract()));
         }
-        return out;
+        io.xdag.chain.l1.ChainRecord chainRecord = l1.getChain(chain);
+        int order = chainRecord == null ? 0 : chainRecord.order();
+        if (order == 1 && out.size() > callsFrom) {
+            List<ChainInput> sorted = CallOrder.apply(order, out.subList(callsFrom, out.size()));
+            List<ChainInput> kept = new ArrayList<>(out.subList(0, callsFrom));
+            kept.addAll(sorted);
+            out = kept;
+        }
+        List<ChainInput> indexed = new ArrayList<>(out.size());
+        for (int i = 0; i < out.size(); i++) {
+            ChainInput in = out.get(i);
+            indexed.add(new ChainInput(i, in.kind(), in.inputHash(), in.l1Status(), in.contract(), in.message()));
+        }
+        return indexed;
     }
 
     /** Anchor rewards confirmed at {@code height}, ordered by seq then anchor hash. */

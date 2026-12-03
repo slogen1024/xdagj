@@ -112,6 +112,11 @@ public final class ChunkChain {
     public interface RawBlockLookup {
         /** Returns the raw (parsed) block for a hashlow, or null when unknown. */
         Block get(Bytes32 hashLow);
+
+        /** True when {@link BlockInfo} remains but the 512-byte body was pruned. */
+        default boolean pruned(Bytes32 hashLow) {
+            return false;
+        }
     }
 
     private ChunkChain() {
@@ -140,7 +145,7 @@ public final class ChunkChain {
             }
             Block b = lookup.get(cur);
             if (b == null) {
-                return ExtResult.fail(ExtError.MISSING_LINK);
+                return ExtResult.fail(lookup.pruned(cur) ? ExtError.CHUNK_PRUNED : ExtError.MISSING_LINK);
             }
             if (XdagTime.getEpoch(b.getTimestamp()) < minEpoch) {
                 return ExtResult.fail(ExtError.CHUNK_TOO_OLD);

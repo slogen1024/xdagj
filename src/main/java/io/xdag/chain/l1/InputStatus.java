@@ -26,7 +26,7 @@ package io.xdag.chain.l1;
 
 /** Outcome of L1-level attribution of a chain input. All statuses produce an input record. */
 public enum InputStatus {
-    OK(0), INVALID_FORMAT(1), INVALID_FEE(2), CODE_TOO_LARGE(3);
+    OK(0), INVALID_FORMAT(1), INVALID_FEE(2), CODE_TOO_LARGE(3), DATA_UNAVAILABLE(4);
 
     private final byte code;
 

@@ -116,7 +116,8 @@ public class ExtCodecTest {
         assertEquals(ExtKind.CALL, ExtKind.fromCode(1));
         assertEquals(ExtKind.CLAIM, ExtKind.fromCode(7));
         assertNull(ExtKind.fromCode(0));
-        assertNull(ExtKind.fromCode(8));
+        assertEquals(ExtKind.BATCH, ExtKind.fromCode(8));
+        assertNull(ExtKind.fromCode(9));
         assertEquals(3, ExtKind.CHUNK.code());
     }
 

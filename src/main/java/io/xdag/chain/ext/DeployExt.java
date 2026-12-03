@@ -153,6 +153,10 @@ public record DeployExt(int flags, Bytes chainId, long gasLimit, int argsLen, By
 
     /** Decodes a header/payload/links triple into a {@link DeployExt}; never throws. */
     public static ExtResult<DeployExt> decode(Bytes32 header, List<Bytes32> payload, List<Address> links) {
+        return decode(header, payload, links, false);
+    }
+
+    public static ExtResult<DeployExt> decode(Bytes32 header, List<Bytes32> payload, List<Address> links, boolean sp6) {
         if (header == null) {
             return ExtResult.fail(ExtError.NO_EXT);
         }
@@ -200,7 +204,7 @@ public record DeployExt(int flags, Bytes chainId, long gasLimit, int argsLen, By
             if (payload.size() < 2) {
                 return ExtResult.fail(ExtError.BAD_LENGTH);
             }
-            ExtResult<ChainConfigExt> c = ChainConfigExt.decode(payload.get(1));
+            ExtResult<ChainConfigExt> c = ChainConfigExt.decode(payload.get(1), sp6);
             if (!c.isOk()) {
                 return ExtResult.fail(c.error());
             }

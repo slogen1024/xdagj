@@ -74,7 +74,15 @@ import org.apache.tuweni.bytes.Bytes32;
  */
 public record AnchorExt(Bytes chainId, long seq, Bytes32 stateRoot, Bytes32 outboxMapRoot, long prevSeq,
                          long inputCount, long segmentCount, Bytes32 prevAnchor, Bytes32 mainBlock,
-                         Bytes32 commitmentHead) {
+                         Bytes32 commitmentHead, Bytes32 braidRoot, Bytes32 braidHead) {
+
+    public static final int FLAG_BRAID = 0x01;
+
+    public AnchorExt(Bytes chainId, long seq, Bytes32 stateRoot, Bytes32 outboxMapRoot, long prevSeq,
+            long inputCount, long segmentCount, Bytes32 prevAnchor, Bytes32 mainBlock, Bytes32 commitmentHead) {
+        this(chainId, seq, stateRoot, outboxMapRoot, prevSeq, inputCount, segmentCount, prevAnchor, mainBlock,
+                commitmentHead, null, null);
+    }
 
     public AnchorExt {
         Objects.requireNonNull(chainId, "chainId");
@@ -98,6 +106,11 @@ public record AnchorExt(Bytes chainId, long seq, Bytes32 stateRoot, Bytes32 outb
         prevAnchor = Bytes32.wrap(prevAnchor.toArray());
         mainBlock = Bytes32.wrap(mainBlock.toArray());
         commitmentHead = Bytes32.wrap(commitmentHead.toArray());
+        if ((braidRoot == null) != (braidHead == null)) {
+            throw new IllegalArgumentException("braidRoot and braidHead must both be set or both be absent");
+        }
+        braidRoot = braidRoot == null ? null : Bytes32.wrap(braidRoot.toArray());
+        braidHead = braidHead == null ? null : Bytes32.wrap(braidHead.toArray());
     }
 
     /**
@@ -107,6 +120,10 @@ public record AnchorExt(Bytes chainId, long seq, Bytes32 stateRoot, Bytes32 outb
      * this codec's.
      */
     public static ExtResult<AnchorExt> decode(Bytes32 header, List<Bytes32> payload, List<Address> links) {
+        return decode(header, payload, links, false);
+    }
+
+    public static ExtResult<AnchorExt> decode(Bytes32 header, List<Bytes32> payload, List<Address> links, boolean sp6) {
         if (header == null) {
             return ExtResult.fail(ExtError.NO_EXT);
         }
@@ -127,22 +144,27 @@ public record AnchorExt(Bytes chainId, long seq, Bytes32 stateRoot, Bytes32 outb
         if (ExtCodec.u8(h, 0) != ExtKind.ANCHOR.code()) {
             return ExtResult.fail(ExtError.UNKNOWN_KIND);
         }
-        if (ExtCodec.u8(h, 1) != 0 || !ExtCodec.isZero(h, 30, 32)) {
+        int flags = ExtCodec.u8(h, 1);
+        if ((!sp6 && flags != 0) || (sp6 && (flags & ~FLAG_BRAID) != 0) || !ExtCodec.isZero(h, 30, 32)) {
             return ExtResult.fail(ExtError.RESERVED_NONZERO);
         }
-        if (payload.size() != 3) {
+        boolean braid = flags == FLAG_BRAID;
+        int payloads = braid ? 4 : 3;
+        int linkCount = braid ? 4 : 3;
+        if (payload.size() != payloads) {
             return ExtResult.fail(ExtError.PAYLOAD_COUNT_MISMATCH);
         }
-        if (links.size() < 3) {
+        if (links.size() < linkCount) {
             return ExtResult.fail(ExtError.MISSING_LINK);
         }
-        if (links.size() > 3) {
+        if (links.size() > linkCount) {
             return ExtResult.fail(ExtError.EXTRA_LINK);
         }
         Bytes32 stateRoot = payload.get(0);
         Bytes32 outboxMapRoot = payload.get(1);
         Bytes32 p2Field = payload.get(2);
-        if (stateRoot == null || outboxMapRoot == null || p2Field == null) {
+        if (stateRoot == null || outboxMapRoot == null || p2Field == null
+                || (braid && payload.get(3) == null)) {
             return ExtResult.fail(ExtError.PAYLOAD_COUNT_MISMATCH);
         }
         byte[] p2 = p2Field.toArray();
@@ -159,13 +181,18 @@ public record AnchorExt(Bytes chainId, long seq, Bytes32 stateRoot, Bytes32 outb
                 ExtCodec.u32(p2, 12),
                 Bytes32.wrap(links.get(0).getAddress().toArray()),
                 Bytes32.wrap(links.get(1).getAddress().toArray()),
-                Bytes32.wrap(links.get(2).getAddress().toArray())));
+                Bytes32.wrap(links.get(2).getAddress().toArray()),
+                braid ? payload.get(3) : null,
+                braid ? Bytes32.wrap(links.get(3).getAddress().toArray()) : null));
     }
 
     /** Encodes the 32-byte ANCHOR header (kind, zero flags, chainId, seq, zero padding). */
     public Bytes32 encodeHeader() {
         byte[] h = new byte[32];
         h[0] = ExtKind.ANCHOR.code();
+        if (braidRoot != null) {
+            h[1] = (byte) FLAG_BRAID;
+        }
         System.arraycopy(chainId.toArray(), 0, h, 2, 20);
         ExtCodec.putU64(h, 22, seq);
         return Bytes32.wrap(h);
@@ -177,6 +204,9 @@ public record AnchorExt(Bytes chainId, long seq, Bytes32 stateRoot, Bytes32 outb
         ExtCodec.putU64(p2, 0, prevSeq);
         ExtCodec.putU32(p2, 8, inputCount);
         ExtCodec.putU32(p2, 12, segmentCount);
-        return List.of(stateRoot, outboxMapRoot, Bytes32.wrap(p2));
+        if (braidRoot == null) {
+            return List.of(stateRoot, outboxMapRoot, Bytes32.wrap(p2));
+        }
+        return List.of(stateRoot, outboxMapRoot, Bytes32.wrap(p2), braidRoot);
     }
 }

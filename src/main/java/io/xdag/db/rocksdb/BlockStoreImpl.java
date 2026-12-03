@@ -667,6 +667,16 @@ public class BlockStoreImpl implements BlockStore {
         return getBlockInfoByHash(hashlow);
     }
 
+    public void deleteBlockRaw(Bytes32 hashlow) {
+        if (hashlow != null) {
+            blockSource.delete(hashlow.toArray());
+        }
+    }
+
+    public boolean hasBlockRaw(Bytes32 hashlow) {
+        return hashlow != null && blockSource.get(hashlow.toArray()) != null;
+    }
+
     public Block getRawBlockByHash(Bytes32 hashlow) {
         Block block = getBlockInfoByHash(hashlow);
         if (block == null) {

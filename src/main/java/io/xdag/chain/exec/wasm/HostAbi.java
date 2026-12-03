@@ -100,7 +100,8 @@ public final class HostAbi {
             Map.entry("secp256k1_verify", fun(i32s(3), new ValType[] {ValType.I32})),
             Map.entry("secp256k1_recover", fun(i32s(4), new ValType[] {ValType.I32})),
             Map.entry("gas_left", fun(new ValType[0], new ValType[] {ValType.I64})),
-            Map.entry("abort", fun(i32s(2), new ValType[0])));
+            Map.entry("abort", fun(i32s(2), new ValType[0])),
+            Map.entry("braid_get", fun(i32s(6), new ValType[] {ValType.I32})));
 
     private HostAbi() {
     }
@@ -200,6 +201,25 @@ public final class HostAbi {
                 byte[] msg = read(mem, i32(args, 0), len);
                 int n = Math.min(msg.length, ABORT_MESSAGE_CAP);
                 throw new TrapException(new String(msg, 0, n, StandardCharsets.UTF_8));
+            }
+            case "braid_get" -> {
+                meter.charge(GasSchedule.STORAGE_GET);
+                int chainLen = i32(args, 1);
+                if (chainLen != GasSchedule.ADDRESS_BYTES) {
+                    return i32(-1);
+                }
+                byte[] peer = read(mem, i32(args, 0), chainLen);
+                byte[] key = read(mem, i32(args, 2), i32(args, 3));
+                byte[] got = ctx.braidGet(peer, key);
+                if (got == null) {
+                    return i32(-1);
+                }
+                int cap = i32(args, 5);
+                int n = Math.min(got.length, Math.max(cap, 0));
+                if (n > 0) {
+                    write(mem, i32(args, 4), java.util.Arrays.copyOf(got, n));
+                }
+                return i32(got.length);
             }
             case "sha256" -> {
                 hash(mem, args, meter, true);

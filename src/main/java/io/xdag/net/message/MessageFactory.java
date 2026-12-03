@@ -24,6 +24,8 @@
 
 package io.xdag.net.message;
 
+import io.xdag.net.message.chain.DaSampleReplyMessage;
+import io.xdag.net.message.chain.DaSampleRequestMessage;
 import io.xdag.net.message.chain.ChainProofReplyMessage;
 import io.xdag.net.message.chain.ChainProofRequestMessage;
 import io.xdag.net.message.chain.ChainSnapshotReplyMessage;
@@ -82,6 +84,8 @@ public class MessageFactory {
                 case CHAIN_SNAPSHOT_REPLY -> new ChainSnapshotReplyMessage(body);
                 case CHAIN_PROOF_REQUEST -> new ChainProofRequestMessage(body);
                 case CHAIN_PROOF_REPLY -> new ChainProofReplyMessage(body);
+                case DA_SAMPLE_REQUEST -> new DaSampleRequestMessage(body);
+                case DA_SAMPLE_REPLY -> new DaSampleReplyMessage(body);
             };
         } catch (Exception e) {
             throw new MessageException("Failed to decode message", e);

@@ -1,0 +1,27 @@
+核对：dev-dag-contract-gork @ 332090b8（2026-12-02）。JDK 21 上 `mvn clean test`：837 通过，0 失败，1 跳过（`ChainL1ImportBenchmarkTest` 要 `-Dxdag.bench=true`）。
+
+已完成
+
+客户端签名齐了。Rust `block.rs` 和 TypeScript `abi.ts` 组 CALL（行内，以及参数超过 256 字节的分片链）、DEPLOY（新链 `sign_deploy_new` / `signDeployNew`，链内 `sign_deploy_into` / `signDeployInto`）、ANCHOR、CLAIM、CHALLENGE，和 `ChainBlockBuilder` 字节一致（`ClientCallSignTest`、`ClientExtSignTest`）。
+
+token 和 swap 的行为差合上了。`tools/xdag-wasm` 的 token 有 `balanceOf`（1531377910）和 `Transfer` 事件。内存宿主 `dex.rs` 和 rustc `pool.rs` 都用 `checked_add`，`r0 + amount_in` 溢出直接返回，不再除零。
+
+`ClaimHandler` 只剩五参构造，生产路径是 `WithdrawWindow.of(store, finalityWindow)`（`BlockchainImpl`）。四参加 `unlimited()` 的入口没了。`ClaimFlowTest` 仍显式传 `WithdrawWindow.unlimited()`。
+
+已决，不再改
+
+再部署不盖旧代码，也不加 `0x11`。合约地址是 `sha256("xdag-contract" ‖ 部署块哈希)[0..20]`（`ChainIds.contractIdOf`），每笔 DEPLOY 是新地址，`putContract` 不改写另一行。`queryAt` 在 `deployHeight > seq` 时返回 null，之后跑这一行指向的现行模块。
+
+pending 只走当前候选链。`PendingCalls.dfs` 从当前 top 往后走，碰到 `BI_MAIN` 或 `BI_APPLIED` 就停。不在这条链上的孤块不进这份副本。不改 `dfs`。
+
+devnet 不拉起。`docker/` 三个池的链号仍是 conf 字面量，不是 `chainIdOf`。2026-11-09 对上过 8001，之后已停。D=0、D=W、罚没以 `ThreeNodeDrillTest` 和 `AnchorFlowTest.slashBadCall` 为准。`D == W` 不回滚：这种段只在终局后消费，终局锚定不再否决（`ChainExecDriver`）。
+
+`79705de6` 只修以后的 `unApplyBlock`（按 `amount - fee/k`）。没有标记，没有费用重放工具。见过旧除数回滚的库重同步或从快照重灌。主网无存量。
+
+三套参考字节仍分开，这是留法不是缺口。`#[xdag::contract]` 只在内存宿主上分发，`xdag-contract` 不把 Rust 编成 wasm。链上参考是 `tools/xdag-wasm` 的 rustc 产物（`RustWasmTest`）。`wasm.rs` 仍是旧夹具，selector 0 负责 mint / seed，不是链上 ABI（`ReferenceDappsTest`）。
+
+合入 develop 前还悬着一件
+
+字段 `0x0F` 在这边是 `XDAG_FIELD_EXT`，在 `dev-evm` 上是 `XDAG_FIELD_EVM_TX_REF`。倾向先归档 `dev-evm`，这一支不改码。`dev-evm` 分支还在。
+
+v2 已落地，EVM 为子集。字节级规格：`docs/superpowers/specs/2026-12-02-xdag-chain-sp6-v2-extensions-design.md`。原子跨链和编织锚定是同一节（`ANCHOR` flags.bit0）。EVM、DA 采样、BATCH、反 MEV、终局后分片剪枝（R5）、`subscribeAll` 多核分链（R8）代码已做，EVM 为子集。没实现的 Cancun 操作码让这笔调用失败，缺口在规格 §15。

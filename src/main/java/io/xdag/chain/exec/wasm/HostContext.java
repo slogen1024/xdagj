@@ -95,6 +95,15 @@ public interface HostContext {
     default void bindGasLeft(java.util.function.LongSupplier left) {
     }
 
+    /**
+     * Pre-step value of a braid member. {@code null} fails the caller. An empty array is a present
+     * key with an empty value; a missing key is also empty and still success. Default is failure so
+     * a host that has not been given the braid does not invent a root.
+     */
+    default byte[] braidGet(byte[] chainId, byte[] key) {
+        return null;
+    }
+
     int send(byte[] dstChain, byte[] contract, int selector, byte[] args, long value);
 
     void emit(byte[] topic, byte[] data);

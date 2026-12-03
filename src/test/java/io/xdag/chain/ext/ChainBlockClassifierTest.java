@@ -158,6 +158,14 @@ public class ChainBlockClassifierTest {
             byte[] h = new byte[32];
             h[0] = k.code();
             Classified c = ChainBlockClassifier.classify(extBlock(config, List.of(Bytes32.wrap(h)), List.of()));
+            if (k == ExtKind.BATCH) {
+                assertNull(c.kind());
+                assertEquals(ExtError.UNKNOWN_KIND, c.error());
+                Classified sp6 = ChainBlockClassifier.classify(extBlock(config, List.of(Bytes32.wrap(h)), List.of()), true);
+                assertEquals(ExtKind.BATCH, sp6.kind());
+                assertNotEquals(ExtError.UNKNOWN_KIND, sp6.error());
+                continue;
+            }
             assertEquals(k, c.kind());
             // a mis-wired switch arm would still stamp the right kind but the wrong codec answers UNKNOWN_KIND
             assertNotEquals(ExtError.UNKNOWN_KIND, c.error());

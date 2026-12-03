@@ -27,6 +27,7 @@ import static io.xdag.core.XdagField.FieldType.XDAG_FIELD_OUTPUT;
 
 import io.xdag.chain.ChainActivation;
 import io.xdag.chain.anchor.HeightTriggers;
+import io.xdag.chain.ext.BatchExt;
 import io.xdag.chain.ext.CallExt;
 import io.xdag.chain.ext.ChainBlockClassifier;
 import io.xdag.chain.ext.ChunkChain;
@@ -239,7 +240,9 @@ public final class ChainL1Processor implements ChainL1Hooks {
         if (ctx == null) {
             return;
         }
-        Classified c = ChainBlockClassifier.classify(block);
+        boolean sp6 = io.xdag.chain.Sp6.active(ctx.height(), spec.getChainActivationHeight(),
+                spec.getChainSp6ActivationHeight());
+        Classified c = ChainBlockClassifier.classify(block, sp6);
         List<Bytes> vaults = vaultOutputs(block);
         if (c.kind() == null && vaults.isEmpty()) {
             return;
@@ -269,10 +272,25 @@ public final class ChainL1Processor implements ChainL1Hooks {
                 if (target != null && target.chainId().equals(vaults.get(0))) {
                     vaultConsumed = true;
                     int chunks = chainCount(call.argsChainHead(), minEpoch);
+                    if (call.parityHead() != null) {
+                        chunks += chainCount(call.parityHead(), minEpoch);
+                    }
                     InputStatus status = feeCovers(block, chunks, spec.getChainChunkFee())
                             ? InputStatus.OK : InputStatus.INVALID_FEE;
                     record(batch, refs, counts, vaults.get(0), blockHash, ExtKind.CALL, status, call.contract());
                 }
+            }
+        } else if (c.kind() == ExtKind.BATCH && c.isOk()) {
+            BatchExt batchExt = c.as(BatchExt.class);
+            if (vaults.size() == 1 && vaults.get(0).equals(batchExt.chainId())) {
+                vaultConsumed = true;
+                int chunks = chainCount(batchExt.callsHead(), minEpoch);
+                if (batchExt.parityHead() != null) {
+                    chunks += chainCount(batchExt.parityHead(), minEpoch);
+                }
+                InputStatus status = feeCovers(block, chunks, spec.getChainChunkFee())
+                        ? InputStatus.OK : InputStatus.INVALID_FEE;
+                record(batch, refs, counts, vaults.get(0), blockHash, ExtKind.BATCH, status, batchExt.chainId());
             }
         } else if (c.kind() != null && c.isOk() && !BUILT_IN.contains(c.kind())) {
             // The BUILT_IN guard mirrors onBlockUnapplied's; registerHandler already rejects those
@@ -446,7 +464,7 @@ public final class ChainL1Processor implements ChainL1Hooks {
         }
         if (newChain) {
             batch.putChain(chainId, new ChainRecord(ctx.height(), blockHash, d.config().gasPriceNano(),
-                    d.config().deliveryDelayD(), d.config().maxCallGas(), 1L));
+                    d.config().deliveryDelayD(), d.config().maxCallGas(), 1L, d.config().vm(), d.config().order()));
         } else {
             ChainRecord chain = store.getChain(chainId);
             batch.putChain(chainId, chain.withContractCount(chain.contractCount() + 1));

@@ -67,6 +67,14 @@ public final class ChainBlockClassifier {
      * @throws NullPointerException if {@code block} is {@code null}
      */
     public static Classified classify(Block block) {
+        return classify(block, false);
+    }
+
+    /**
+     * @param sp6 when false, kind {@link ExtKind#BATCH} is reported as {@link ExtError#UNKNOWN_KIND}
+     *            and CALL/ANCHOR/DEPLOY use the v1 decoders
+     */
+    public static Classified classify(Block block, boolean sp6) {
         Objects.requireNonNull(block, "block");
         List<Bytes32> ext = block.getExtFields();
         if (ext == null || ext.isEmpty()) {
@@ -74,19 +82,20 @@ public final class ChainBlockClassifier {
         }
         Bytes32 header = ext.get(0);
         ExtKind kind = ExtKind.fromCode(header.get(0) & 0xff);
-        if (kind == null) {
+        if (kind == null || (kind == ExtKind.BATCH && !sp6)) {
             return new Classified(null, null, ExtError.UNKNOWN_KIND);
         }
         List<Bytes32> payload = new ArrayList<>(ext.subList(1, ext.size()));
         List<Address> links = block.getBlockLinks();
         return switch (kind) {
-            case CALL -> wrap(kind, CallExt.decode(header, payload, links));
-            case DEPLOY -> wrap(kind, DeployExt.decode(header, payload, links));
+            case CALL -> wrap(kind, CallExt.decode(header, payload, links, sp6));
+            case DEPLOY -> wrap(kind, DeployExt.decode(header, payload, links, sp6));
             case CHUNK -> wrap(kind, ChunkExt.decode(header, payload, links));
-            case ANCHOR -> wrap(kind, AnchorExt.decode(header, payload, links));
+            case ANCHOR -> wrap(kind, AnchorExt.decode(header, payload, links, sp6));
             case BOND -> wrap(kind, BondExt.decode(header, payload, links));
             case CHALLENGE -> wrap(kind, ChallengeExt.decode(header, payload, links));
             case CLAIM -> wrap(kind, ClaimExt.decode(header, payload, links));
+            case BATCH -> wrap(kind, BatchExt.decode(header, payload, links));
         };
     }
 

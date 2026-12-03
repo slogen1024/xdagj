@@ -36,6 +36,7 @@ import java.util.function.Function;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 
+import io.xdag.chain.ext.BatchExt;
 import io.xdag.chain.ext.CallExt;
 import io.xdag.chain.ext.ChainBlockClassifier;
 import io.xdag.chain.ext.ChunkChain;
@@ -75,28 +76,54 @@ public final class PendingCalls {
 
     public static List<ChainInput> calls(Bytes chain, List<Block> order, ChainL1Store l1,
             ChunkChain.RawBlockLookup lookup, int maxChunks, XAmount chunkFee) {
+        return calls(chain, order, l1, lookup, maxChunks, chunkFee, false);
+    }
+
+    /** {@code sp6} also admits BATCH. {@code order = 1} is applied by the caller via {@link CallOrder}. */
+    public static List<ChainInput> calls(Bytes chain, List<Block> order, ChainL1Store l1,
+            ChunkChain.RawBlockLookup lookup, int maxChunks, XAmount chunkFee, boolean sp6) {
         List<ChainInput> out = new ArrayList<>();
         for (Block block : order) {
-            Classified classified = ChainBlockClassifier.classify(block);
-            if (classified.kind() != ExtKind.CALL || !classified.isOk()) {
+            Classified classified = ChainBlockClassifier.classify(block, sp6);
+            if (!classified.isOk()) {
                 continue;
             }
-            CallExt call = classified.as(CallExt.class);
-            List<Bytes> vaults = vaults(block, l1);
-            if (vaults.size() != 1 || !vaults.get(0).equals(chain)) {
-                continue;
+            if (classified.kind() == ExtKind.CALL) {
+                CallExt call = classified.as(CallExt.class);
+                List<Bytes> vaults = vaults(block, l1);
+                if (vaults.size() != 1 || !vaults.get(0).equals(chain)) {
+                    continue;
+                }
+                ContractRecord target = l1.getContract(call.contract());
+                if (target == null || !target.chainId().equals(chain)) {
+                    continue;
+                }
+                int chunks = call.argsByChain()
+                        ? ChunkChain.countLenient(call.argsChainHead(), lookup, maxChunks,
+                                XdagTime.getEpoch(block.getTimestamp()) - 1)
+                        : 0;
+                if (call.parityHead() != null) {
+                    chunks += ChunkChain.countLenient(call.parityHead(), lookup, maxChunks,
+                            XdagTime.getEpoch(block.getTimestamp()) - 1);
+                }
+                InputStatus status = ChainL1Processor.feeCovers(block, chunks, chunkFee) ? InputStatus.OK
+                        : InputStatus.INVALID_FEE;
+                out.add(new ChainInput(out.size(), ChainInput.Kind.CALL, block.getHash(), status, call.contract()));
+            } else if (sp6 && classified.kind() == ExtKind.BATCH) {
+                BatchExt batch = classified.as(BatchExt.class);
+                if (!batch.chainId().equals(chain)) {
+                    continue;
+                }
+                int chunks = ChunkChain.countLenient(batch.callsHead(), lookup, maxChunks,
+                        XdagTime.getEpoch(block.getTimestamp()) - 1);
+                if (batch.parityHead() != null) {
+                    chunks += ChunkChain.countLenient(batch.parityHead(), lookup, maxChunks,
+                            XdagTime.getEpoch(block.getTimestamp()) - 1);
+                }
+                InputStatus status = ChainL1Processor.feeCovers(block, chunks, chunkFee) ? InputStatus.OK
+                        : InputStatus.INVALID_FEE;
+                out.add(new ChainInput(out.size(), ChainInput.Kind.BATCH, block.getHash(), status, batch.chainId()));
             }
-            ContractRecord target = l1.getContract(call.contract());
-            if (target == null || !target.chainId().equals(chain)) {
-                continue;
-            }
-            int chunks = call.argsByChain()
-                    ? ChunkChain.countLenient(call.argsChainHead(), lookup, maxChunks,
-                            XdagTime.getEpoch(block.getTimestamp()) - 1)
-                    : 0;
-            InputStatus status = ChainL1Processor.feeCovers(block, chunks, chunkFee) ? InputStatus.OK
-                    : InputStatus.INVALID_FEE;
-            out.add(new ChainInput(out.size(), ChainInput.Kind.CALL, block.getHash(), status, call.contract()));
         }
         return out;
     }

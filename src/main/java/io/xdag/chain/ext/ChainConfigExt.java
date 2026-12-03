@@ -47,7 +47,17 @@ import org.apache.tuweni.bytes.Bytes32;
  * {@code maxCallGas} do not fit their header width; the compact constructor already rejects such
  * values, so this cannot happen for an instance built through the public constructor.
  */
-public record ChainConfigExt(long gasPriceNano, long deliveryDelayD, long maxCallGas) {
+public record ChainConfigExt(long gasPriceNano, long deliveryDelayD, long maxCallGas, int vm, int order) {
+
+    public static final int VM_WASM = 0;
+    public static final int VM_EVM = 1;
+    public static final int ORDER_DFS = 0;
+    public static final int ORDER_HASH = 1;
+
+    /** v1 constructor: wasm and DFS. The tail of {@link #encode()} stays zero. */
+    public ChainConfigExt(long gasPriceNano, long deliveryDelayD, long maxCallGas) {
+        this(gasPriceNano, deliveryDelayD, maxCallGas, VM_WASM, ORDER_DFS);
+    }
 
     public ChainConfigExt {
         if (deliveryDelayD < 0 || deliveryDelayD > 0xFFFFFFFFL) {
@@ -56,26 +66,53 @@ public record ChainConfigExt(long gasPriceNano, long deliveryDelayD, long maxCal
         if (maxCallGas < 0 || maxCallGas > 0xFFFFFFFFL) {
             throw new IllegalArgumentException("maxCallGas out of u32 range: " + maxCallGas);
         }
+        if (vm != VM_WASM && vm != VM_EVM) {
+            throw new IllegalArgumentException("vm: " + vm);
+        }
+        if (order != ORDER_DFS && order != ORDER_HASH) {
+            throw new IllegalArgumentException("order: " + order);
+        }
     }
 
-    /** Decodes a single 32-byte payload field into a {@link ChainConfigExt}; never throws. */
+    /** v1 decode: bytes 16..31 must be zero. */
     public static ExtResult<ChainConfigExt> decode(Bytes32 field) {
+        return decode(field, false);
+    }
+
+    /**
+     * @param sp6 when true, byte 16 is {@code vm} (0 wasm, 1 evm) and byte 17 is {@code order}
+     *            (0 DFS, 1 hash). Bytes 18..31 must still be zero. When false, bytes 16..31 must be zero.
+     */
+    public static ExtResult<ChainConfigExt> decode(Bytes32 field, boolean sp6) {
         if (field == null) {
             return ExtResult.fail(ExtError.PAYLOAD_COUNT_MISMATCH);
         }
         byte[] a = field.toArray();
-        if (!ExtCodec.isZero(a, 16, 32)) {
+        if (!sp6) {
+            if (!ExtCodec.isZero(a, 16, 32)) {
+                return ExtResult.fail(ExtError.RESERVED_NONZERO);
+            }
+            return ExtResult.ok(new ChainConfigExt(ExtCodec.u64(a, 0), ExtCodec.u32(a, 8), ExtCodec.u32(a, 12)));
+        }
+        if (!ExtCodec.isZero(a, 18, 32)) {
             return ExtResult.fail(ExtError.RESERVED_NONZERO);
         }
-        return ExtResult.ok(new ChainConfigExt(ExtCodec.u64(a, 0), ExtCodec.u32(a, 8), ExtCodec.u32(a, 12)));
+        int vm = a[16] & 0xff;
+        int order = a[17] & 0xff;
+        if ((vm != VM_WASM && vm != VM_EVM) || (order != ORDER_DFS && order != ORDER_HASH)) {
+            return ExtResult.fail(ExtError.RESERVED_NONZERO);
+        }
+        return ExtResult.ok(new ChainConfigExt(ExtCodec.u64(a, 0), ExtCodec.u32(a, 8), ExtCodec.u32(a, 12), vm, order));
     }
 
-    /** Encodes the 32-byte chain config field (gasPriceNano, deliveryDelayD, maxCallGas, zero padding). */
+    /** Encodes the 32-byte chain config field. {@code vm} and {@code order} of 0 leave the tail zero. */
     public Bytes32 encode() {
         byte[] a = new byte[32];
         ExtCodec.putU64(a, 0, gasPriceNano);
         ExtCodec.putU32(a, 8, deliveryDelayD);
         ExtCodec.putU32(a, 12, maxCallGas);
+        a[16] = (byte) vm;
+        a[17] = (byte) order;
         return Bytes32.wrap(a);
     }
 }

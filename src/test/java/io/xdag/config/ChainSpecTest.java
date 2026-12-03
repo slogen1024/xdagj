@@ -45,6 +45,9 @@ public class ChainSpecTest {
     public void devnetIsActiveFromGenesisWithProtocolDefaults() {
         Config config = new DevnetConfig();
         assertEquals(0L, config.getChainSpec().getChainActivationHeight());
+        assertEquals(Long.MAX_VALUE, config.getChainSpec().getChainSp6ActivationHeight());
+        assertFalse(config.getChainSpec().isChainPruneFinalizedChunks());
+        assertEquals(1, config.getChainSpec().getChainExecParallelism());
         assertEquals(4096, config.getChainSpec().getChainMaxChunksPerChain());
         assertEquals(1024 * 1024, config.getChainSpec().getChainMaxWasmBytes());
         assertEquals(256, config.getChainSpec().getChainMaxInlineArgs());
@@ -55,6 +58,8 @@ public class ChainSpecTest {
     public void sharedNetworksAreNotScheduled() {
         assertEquals(Long.MAX_VALUE, new MainnetConfig().getChainSpec().getChainActivationHeight());
         assertEquals(Long.MAX_VALUE, new TestnetConfig().getChainSpec().getChainActivationHeight());
+        assertEquals(Long.MAX_VALUE, new MainnetConfig().getChainSpec().getChainSp6ActivationHeight());
+        assertEquals(Long.MAX_VALUE, new TestnetConfig().getChainSpec().getChainSp6ActivationHeight());
     }
 
     @Test

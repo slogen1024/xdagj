@@ -49,13 +49,17 @@ import io.xdag.chain.asset.ClaimProof;
 import io.xdag.chain.asset.WithdrawOutbox;
 import io.xdag.chain.exec.state.Mmr;
 import io.xdag.chain.exec.state.OutboxMap;
-import io.xdag.chain.exec.state.OutboxMap;
 import io.xdag.chain.exec.state.WitnessRecorder;
 import io.xdag.chain.exec.wasm.ExecResult;
 import io.xdag.chain.exec.wasm.GasSchedule;
 import io.xdag.chain.exec.wasm.InvalidModuleException;
 import io.xdag.chain.exec.wasm.PreparedModule;
 import io.xdag.chain.exec.wasm.WasmEngine;
+import io.xdag.chain.Sp6;
+import io.xdag.chain.da.DaAvailability;
+import io.xdag.chain.exec.evm.EvmVm;
+import io.xdag.chain.ext.BatchCalls;
+import io.xdag.chain.ext.BatchExt;
 import io.xdag.chain.ext.CallExt;
 import io.xdag.chain.ext.ChainBlockClassifier;
 import io.xdag.chain.ext.ChunkChain;
@@ -64,6 +68,7 @@ import io.xdag.chain.ext.DeployExt;
 import io.xdag.chain.l1.ChainL1Store;
 import io.xdag.chain.l1.ChainRecord;
 import io.xdag.chain.l1.ContractRecord;
+import io.xdag.chain.l1.InputRecord;
 import io.xdag.chain.l1.InputStatus;
 import io.xdag.chain.exec.state.SparseMerkleTree;
 import io.xdag.chain.p2p.ChainRecords;
@@ -96,11 +101,23 @@ public final class ChainExecutor implements ExecHost.Calls {
     public static final int SNAPSHOT_INTERVAL = 64;
 
     public record Tx(Bytes32 inputHash, ChainInput.Kind kind, ExecStatus forced, Bytes sender, Bytes contract,
-            long value, long gasLimit, int selector, byte[] args, byte[] code) {
+            long value, long gasLimit, int selector, byte[] args, byte[] code, List<BatchCalls.Call> batch) {
+
+        public Tx(Bytes32 inputHash, ChainInput.Kind kind, ExecStatus forced, Bytes sender, Bytes contract,
+                long value, long gasLimit, int selector, byte[] args, byte[] code) {
+            this(inputHash, kind, forced, sender, contract, value, gasLimit, selector, args, code, List.of());
+        }
     }
 
     public record Outcome(int index, Bytes32 inputHash, ExecStatus status, long gasUsed, Bytes32 stateRoot,
-            Bytes32 outboxRoot, Bytes32 eventsRoot, Bytes32 commitment, byte[] returnData, List<byte[]> events) {
+            Bytes32 outboxRoot, Bytes32 eventsRoot, Bytes32 commitment, byte[] returnData, List<byte[]> events,
+            Bytes32 spentRoot) {
+
+        public Outcome(int index, Bytes32 inputHash, ExecStatus status, long gasUsed, Bytes32 stateRoot,
+                Bytes32 outboxRoot, Bytes32 eventsRoot, Bytes32 commitment, byte[] returnData, List<byte[]> events) {
+            this(index, inputHash, status, gasUsed, stateRoot, outboxRoot, eventsRoot, commitment, returnData, events,
+                    null);
+        }
     }
 
     /** Pushes a receipt onto {@code chain_subscribe}. Null until the RPC feed is attached. */
@@ -116,6 +133,13 @@ public final class ChainExecutor implements ExecHost.Calls {
     private Runtime current;
     /** Unconfirmed calls, already in apply order. Null means the pending view is the executed head. */
     private Function<Bytes, List<Tx>> pending;
+    private long chainActivation = Long.MAX_VALUE;
+    private long sp6Activation = Long.MAX_VALUE;
+    /** Spent-set rows live under this address so a contract cannot write them. */
+    private static final Bytes SPENT = Bytes.wrap(new byte[] {
+            (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff,
+            (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff,
+            (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff });
 
     public ChainExecutor(WasmEngine engine, ChainL1Store l1, ChainExecStore store, ChunkChain.RawBlockLookup blocks,
             int maxChunks) {
@@ -136,15 +160,25 @@ public final class ChainExecutor implements ExecHost.Calls {
         this.pending = pending;
     }
 
+    /** SP6 behavior, including DA readiness, starts when {@code seq} is at or above both heights. */
+    public void setActivation(long chainActivation, long sp6Activation) {
+        this.chainActivation = chainActivation;
+        this.sp6Activation = sp6Activation;
+    }
+
+    public boolean spent(Bytes chain, byte[] sig) {
+        return runtime(chain).world.root().get(SPENT, BatchCalls.spentKey(sig).toArray()) != null;
+    }
+
     /** The tx {@link #step} would run for one confirmed input. Pending collection uses the same path. */
     public Tx txFor(Bytes chain, ChainInput input) {
         ChainRecord record = l1.getChain(chain);
         return resolve(chain, input, record == null ? GasSchedule.MAX_CALL_GAS : record.maxCallGas());
     }
 
-    /** False while a deliverable source outbox is not in the exec store yet. */
+    /** False while a deliverable source outbox, or a DA source body, is not local yet. */
     public boolean ready(Bytes chain, long seq) {
-        return inputs.ready(chain, seq);
+        return inputs.ready(chain, seq) && dataReady(chain, seq);
     }
 
     /**
@@ -268,7 +302,7 @@ public final class ChainExecutor implements ExecHost.Calls {
         if (record == null) {
             throw new IllegalArgumentException("chain");
         }
-        if (!inputs.ready(chain, seq)) {
+        if (!ready(chain, seq)) {
             throw new IllegalStateException("outbox");
         }
         List<Tx> txs = new ArrayList<>();
@@ -292,7 +326,7 @@ public final class ChainExecutor implements ExecHost.Calls {
         List<Outcome> out = new ArrayList<>(txs.size());
         try {
             for (int k = 0; k < txs.size(); k++) {
-                out.add(one(rt, chain, seq, gasPrice, maxCallGas, timestamp, k, txs.get(k)));
+                out.add(one(rt, chain, seq, gasPrice, maxCallGas, timestamp, k, txs.get(k), true));
             }
             rt.seq = seq;
             flush(rt, chain, seq, out, prevSeq, prevRoot);
@@ -519,12 +553,12 @@ public final class ChainExecutor implements ExecHost.Calls {
     }
 
     private Outcome one(Runtime rt, Bytes chain, long seq, long gasPrice, long maxCallGas, long timestamp, int index,
-            Tx tx) {
+            Tx tx, boolean creditValue) {
         ExecWorld.Layer input = rt.world.root();
         if (tx.kind() == ChainInput.Kind.SYSTEM) {
             return reward(rt, chain, input, index, tx);
         }
-        if (!credit(input, tx.sender().toArray(), tx.value())) {
+        if (creditValue && !credit(input, tx.sender().toArray(), tx.value())) {
             return finish(rt, chain, input, index, tx, ExecStatus.FAILED, 0L, List.of(), new byte[0]);
         }
         if (tx.forced() != null) {
@@ -544,6 +578,13 @@ public final class ChainExecutor implements ExecHost.Calls {
             return finish(rt, chain, input, index, tx, ExecStatus.INSUFFICIENT_GAS, 0L, List.of(), new byte[0]);
         }
         input.setBalance(tx.sender().toArray(), input.balance(tx.sender().toArray()) - precharge);
+        if (tx.kind() == ChainInput.Kind.BATCH) {
+            return runBatch(rt, chain, input, index, tx, seq, timestamp, gasPrice);
+        }
+        ChainRecord chainRecord = l1.getChain(chain);
+        if (chainRecord != null && chainRecord.vm() == 1) {
+            return runEvm(rt, chain, input, index, tx, seq, timestamp, gasPrice);
+        }
         if (!install(rt, tx.contract(), tx.code())) {
             input.setBalance(tx.sender().toArray(), input.balance(tx.sender().toArray()) + precharge);
             ExecStatus status = tx.kind() == ChainInput.Kind.DEPLOY ? ExecStatus.INVALID_CODE : ExecStatus.FAILED;
@@ -581,9 +622,13 @@ public final class ChainExecutor implements ExecHost.Calls {
         Bytes32 state = rt.world.rootHash();
         Bytes32 outbox = rt.outbox.root();
         Bytes32 eventsRoot = eventsRoot(events);
-        Bytes32 commitment = ProofBodies.commitment(tx.inputHash(), state, outbox, eventsRoot, status.code(), gasUsed);
+        Bytes32 spentRoot = tx.kind() == ChainInput.Kind.BATCH ? spentRoot(input) : null;
+        Bytes32 commitment = spentRoot == null
+                ? ProofBodies.commitment(tx.inputHash(), state, outbox, eventsRoot, status.code(), gasUsed)
+                : ProofBodies.commitmentWithSpent(tx.inputHash(), state, outbox, eventsRoot, status.code(), gasUsed,
+                        spentRoot);
         return new Outcome(index, tx.inputHash(), status, gasUsed, state, outbox, eventsRoot, commitment, returnData,
-                events);
+                events, spentRoot);
     }
 
     private ExecHost host(Runtime rt, ExecWorld.Layer layer, byte[] self, byte[] payer, int selector, byte[] args,
@@ -747,6 +792,23 @@ public final class ChainExecutor implements ExecHost.Calls {
             return new Tx(input.inputHash(), input.kind(), code == null ? ExecStatus.FAILED : null, Bytes.wrap(sender),
                     input.contract(), value, call.gasLimit(), call.selector(), args, code);
         }
+        if (input.kind() == ChainInput.Kind.BATCH) {
+            Classified batchClass = ChainBlockClassifier.classify(block, true);
+            if (batchClass.kind() != io.xdag.chain.ext.ExtKind.BATCH || !batchClass.isOk()) {
+                return new Tx(input.inputHash(), input.kind(), ExecStatus.INVALID_FORMAT, Bytes.wrap(sender),
+                        input.contract(), value, 0L, 0, new byte[0], null);
+            }
+            BatchExt batch = batchClass.as(BatchExt.class);
+            byte[] raw = assemble(batch.callsHead(), minEpoch);
+            List<BatchCalls.Call> calls = raw == null ? List.of()
+                    : BatchCalls.parse(raw, chain, batch.count(), maxCallGas);
+            if (calls.isEmpty()) {
+                return new Tx(input.inputHash(), input.kind(), ExecStatus.INVALID_FORMAT, Bytes.wrap(sender),
+                        input.contract(), value, 0L, 0, new byte[0], null);
+            }
+            return new Tx(input.inputHash(), input.kind(), null, Bytes.wrap(sender), input.contract(), value, 0L, 0,
+                    new byte[0], null, calls);
+        }
         if (input.kind() == ChainInput.Kind.DEPLOY && classified.kind() == io.xdag.chain.ext.ExtKind.DEPLOY
                 && classified.isOk()) {
             DeployExt deploy = classified.as(DeployExt.class);
@@ -778,7 +840,161 @@ public final class ChainExecutor implements ExecHost.Calls {
             case INVALID_FORMAT -> ExecStatus.INVALID_FORMAT;
             case INVALID_FEE -> ExecStatus.INVALID_FEE;
             case CODE_TOO_LARGE -> ExecStatus.CODE_TOO_LARGE;
+            case DATA_UNAVAILABLE -> ExecStatus.FAILED;
         };
+    }
+
+    private Outcome runBatch(Runtime rt, Bytes chain, ExecWorld.Layer input, int index, Tx tx, long seq, long timestamp,
+            long gasPrice) {
+        ChainRecord record = l1.getChain(chain);
+        long maxCallGas = record == null ? GasSchedule.MAX_CALL_GAS : record.maxCallGas();
+        for (BatchCalls.Call call : tx.batch()) {
+            if (!call.ok() || call.sender() == null) {
+                continue;
+            }
+            byte[] key = BatchCalls.spentKey(call.sig()).toArray();
+            if (input.get(SPENT, key) != null) {
+                continue;
+            }
+            input.put(SPENT, key, tx.inputHash().toArray());
+            ContractRecord recorded = l1.getContract(call.contract());
+            byte[] code = recorded == null ? null : bytes(l1.getCode(recorded.codeHash()));
+            Tx inner = new Tx(tx.inputHash(), ChainInput.Kind.CALL, code == null ? ExecStatus.FAILED : null,
+                    call.sender(), call.contract(), call.value(), call.gasLimit(), call.selector(), call.args(), code);
+            one(rt, chain, seq, gasPrice, maxCallGas, timestamp, index, inner, false);
+        }
+        return finish(rt, chain, input, index, tx, ExecStatus.OK, 0L, List.of(), new byte[0]);
+    }
+
+    private Outcome runEvm(Runtime rt, Bytes chain, ExecWorld.Layer input, int index, Tx tx, long seq, long timestamp,
+            long gasPrice) {
+        if (tx.code() == null) {
+            input.setBalance(tx.sender().toArray(), input.balance(tx.sender().toArray()) + tx.gasLimit() * gasPrice);
+            ExecStatus status = tx.kind() == ChainInput.Kind.DEPLOY ? ExecStatus.INVALID_CODE : ExecStatus.FAILED;
+            return finish(rt, chain, input, index, tx, status, 0L, List.of(), new byte[0]);
+        }
+        ExecWorld.Layer child = input.child();
+        EvmVm.Host host = new EvmVm.Host() {
+            @Override
+            public byte[] storageGet(byte[] account, byte[] key) {
+                return child.get(Bytes.wrap(account), key);
+            }
+
+            @Override
+            public void storagePut(byte[] account, byte[] key, byte[] value) {
+                child.put(Bytes.wrap(account), key, value);
+            }
+
+            @Override
+            public Bytes chainId() {
+                return chain;
+            }
+
+            @Override
+            public long number() {
+                return seq;
+            }
+
+            @Override
+            public long timestamp() {
+                return timestamp;
+            }
+
+            @Override
+            public long gasPrice() {
+                return gasPrice;
+            }
+
+            @Override
+            public Bytes32 blockHash(long n) {
+                return Bytes32.ZERO;
+            }
+
+            @Override
+            public byte[] braidGet(byte[] peer, byte[] key) {
+                return null;
+            }
+
+            @Override
+            public byte[] codeAt(byte[] account) {
+                ContractRecord recorded = l1.getContract(Bytes.wrap(account));
+                return recorded == null ? new byte[0] : bytes(l1.getCode(recorded.codeHash()));
+            }
+        };
+        byte[] selector = new byte[4];
+        int sel = tx.selector();
+        selector[0] = (byte) (sel >>> 24);
+        selector[1] = (byte) (sel >>> 16);
+        selector[2] = (byte) (sel >>> 8);
+        selector[3] = (byte) sel;
+        byte[] args = tx.args() == null ? new byte[0] : tx.args();
+        byte[] data = new byte[4 + args.length];
+        System.arraycopy(selector, 0, data, 0, 4);
+        System.arraycopy(args, 0, data, 4, args.length);
+        EvmVm.Result result = EvmVm.run(tx.code(), data, tx.value(), tx.gasLimit(), tx.sender().toArray(),
+                tx.contract().toArray(), host);
+        if (result.ok()) {
+            child.commit();
+        }
+        long used = Math.min(result.gasUsed(), tx.gasLimit());
+        input.setBalance(tx.sender().toArray(),
+                input.balance(tx.sender().toArray()) + (tx.gasLimit() - used) * gasPrice);
+        input.setFee(input.feePool() + used * gasPrice);
+        return finish(rt, chain, input, index, tx, result.ok() ? ExecStatus.OK : ExecStatus.FAILED, used, List.of(),
+                result.ok() ? result.returnData() : new byte[0]);
+    }
+
+    private boolean dataReady(Bytes chain, long seq) {
+        if (!Sp6.active(seq, chainActivation, sp6Activation) || blocks == null) {
+            return true;
+        }
+        long n = l1.getCallCount(chain, seq);
+        if (n > Integer.MAX_VALUE) {
+            return false;
+        }
+        for (int i = 0; i < n; i++) {
+            InputRecord record = l1.getInput(chain, seq, i);
+            if (record == null) {
+                continue;
+            }
+            Block block = blocks.get(record.blockHash());
+            if (block == null) {
+                continue;
+            }
+            if (!DaAvailability.executable(ChainBlockClassifier.classify(block, true), blocks, maxChunks)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Bytes32 spentRoot(ExecWorld.Layer layer) {
+        List<ExecWorld.HostView> hits = layer.scan(SPENT, new byte[0], Integer.MAX_VALUE);
+        List<byte[]> keys = new ArrayList<>();
+        for (ExecWorld.HostView hit : hits) {
+            keys.add(hit.key());
+        }
+        keys.sort((a, b) -> {
+            int n = Math.min(a.length, b.length);
+            for (int i = 0; i < n; i++) {
+                int c = (a[i] & 0xff) - (b[i] & 0xff);
+                if (c != 0) {
+                    return c;
+                }
+            }
+            return a.length - b.length;
+        });
+        int size = 0;
+        for (byte[] key : keys) {
+            size += key.length;
+        }
+        byte[] raw = new byte[size];
+        int o = 0;
+        for (byte[] key : keys) {
+            System.arraycopy(key, 0, raw, o, key.length);
+            o += key.length;
+        }
+        return HashUtils.sha256(Bytes.wrap(raw));
     }
 
     private Runtime runtime(Bytes chain) {
@@ -846,7 +1062,7 @@ public final class ChainExecutor implements ExecHost.Calls {
         for (Outcome outcome : outcomes) {
             store.putOpening(id, seq, outcome.index(), ProofBodies.encodeCommitment(new ProofBodies.Opened(
                     outcome.inputHash(), outcome.stateRoot(), outcome.outboxRoot(), outcome.eventsRoot(),
-                    outcome.status().code(), outcome.gasUsed())));
+                    outcome.status().code(), outcome.gasUsed(), outcome.spentRoot())));
             store.putReceipt(id, outcome.inputHash(), receipt(seq, outcome));
             if (events != null) {
                 events.onReceipt(chain, seq, outcome.inputHash(), outcome.events());
@@ -1038,7 +1254,7 @@ public final class ChainExecutor implements ExecHost.Calls {
         current = rt;
         try {
             for (int k = 0; k < extra.size(); k++) {
-                one(rt, chain, seq, price, cap, 0L, k, extra.get(k));
+                one(rt, chain, seq, price, cap, 0L, k, extra.get(k), true);
             }
             return rt;
         } finally {

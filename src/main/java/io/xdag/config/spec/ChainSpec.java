@@ -284,6 +284,24 @@ public interface ChainSpec {
      */
     io.xdag.chain.p2p.ChainSubscriptions getChainSubscriptions();
 
+    /**
+     * Main-block height at which SP6 rules turn on, inclusive. Consensus. Default
+     * {@link Long#MAX_VALUE} on every network (unscheduled). A height also has to have reached
+     * {@link #getChainActivationHeight()} before SP6 decoding applies.
+     */
+    long getChainSp6ActivationHeight();
+
+    void setChainSp6ActivationHeight(long height);
+
+    /** Delete CHUNK bodies after the anchor that consumed them is FINAL. Node-local. Default false. */
+    boolean isChainPruneFinalizedChunks();
+
+    /**
+     * How many chains {@code ChainExecDriver} may step at once. {@code 1} is the serial loop.
+     * Node-local. Default 1.
+     */
+    int getChainExecParallelism();
+
     /** Main blocks between an anchor's confirmation and its finality. Consensus. Initial 32. */
     long DEFAULT_FINALITY_WINDOW = 32;
 

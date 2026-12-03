@@ -403,18 +403,32 @@ public class BlockchainImpl implements Blockchain {
                         kernel.getChainExecStore(), hash -> getBlockByHash(hash, true),
                         spec.getChainMaxChunksPerChain());
                 ChainExecDriver driver = new ChainExecDriver(executor, spec.getChainSubscriptions(), chainStore,
-                        spec.getChainFinalityWindow());
+                        spec.getChainFinalityWindow(), spec.getChainExecParallelism());
+                executor.setActivation(spec.getChainActivationHeight(), spec.getChainSp6ActivationHeight());
+                driver.setBlockLookup(hash -> getBlockByHash(hash, true));
                 chainTriggers.setSourceVoided(driver::onSourceVoided);
+                chainTriggers.setBraidRewind(driver::onBraidVoid);
+                if (spec.isChainPruneFinalizedChunks()) {
+                    int maxChunks = spec.getChainMaxChunksPerChain();
+                    chainTriggers.setOnFinal((chain, seq) -> pruneFinal(chain, seq, maxChunks));
+                }
                 driver.setNetwork(kernel.getChainPull(), kernel.getChainRecords());
                 kernel.setChainExecDriver(driver);
                 executor.setPending(chain -> {
                     byte[] top = xdagTopStatus.getTop();
                     Block tip = top == null ? null : getBlockByHash(Bytes32.wrap(top), true);
                     List<Block> order = PendingCalls.dfs(tip, hash -> getBlockByHash(hash, true));
-                    List<ChainExecutor.Tx> txs = new ArrayList<>();
-                    for (ChainInput input : PendingCalls.calls(chain, order, chainStore,
+                    boolean sp6 = io.xdag.chain.Sp6.active(xdagStats.nmain, spec.getChainActivationHeight(),
+                            spec.getChainSp6ActivationHeight());
+                    List<ChainInput> inputs = PendingCalls.calls(chain, order, chainStore,
                             hash -> getBlockByHash(hash, true), spec.getChainMaxChunksPerChain(),
-                            spec.getChainChunkFee())) {
+                            spec.getChainChunkFee(), sp6);
+                    io.xdag.chain.l1.ChainRecord record = chainStore.getChain(chain);
+                    if (record != null && record.order() == 1) {
+                        inputs = io.xdag.chain.exec.CallOrder.apply(1, inputs);
+                    }
+                    List<ChainExecutor.Tx> txs = new ArrayList<>();
+                    for (ChainInput input : inputs) {
                         txs.add(executor.txFor(chain, input));
                     }
                     return txs;
@@ -3796,6 +3810,61 @@ public class BlockchainImpl implements Blockchain {
             temp = getBlockByHash(Bytes32.wrap(temp.getInfo().getMaxDiffLink()), false);
         }
         return res;
+    }
+
+    /** Drop raw chunk bodies consumed in {@code (prevSeq, seq]}. Block hashes stay. */
+    private void pruneFinal(byte[] chainId, long seq, int maxChunks) {
+        io.xdag.chain.l1.ChainL1Store chainStore = kernel.getChainL1Store();
+        if (chainStore == null) {
+            return;
+        }
+        org.apache.tuweni.bytes.Bytes chain = org.apache.tuweni.bytes.Bytes.wrap(chainId);
+        io.xdag.chain.anchor.AnchorBody body = io.xdag.chain.anchor.AnchorBody.decode(chainStore.getAnchorRaw(chain, seq));
+        if (body == null) {
+            return;
+        }
+        io.xdag.chain.ext.ChunkChain.RawBlockLookup lookup = hash -> getBlockByHash(hash, true);
+        long prev = body.prevSeq();
+        for (long height = prev + 1; Long.compareUnsigned(height, seq) <= 0; height++) {
+            long n = chainStore.getCallCount(chain, height);
+            for (long i = 0; i < n; i++) {
+                io.xdag.chain.l1.InputRecord record = chainStore.getInput(chain, height, i);
+                if (record == null) {
+                    continue;
+                }
+                Block block = getBlockByHash(record.blockHash(), true);
+                if (block == null) {
+                    continue;
+                }
+                io.xdag.chain.ext.Classified classified = io.xdag.chain.ext.ChainBlockClassifier.classify(block, true);
+                java.util.List<org.apache.tuweni.bytes.Bytes32> heads = new java.util.ArrayList<>();
+                if (classified.isOk() && classified.kind() == io.xdag.chain.ext.ExtKind.CALL) {
+                    io.xdag.chain.ext.CallExt call = classified.as(io.xdag.chain.ext.CallExt.class);
+                    if (call.argsChainHead() != null) {
+                        heads.add(call.argsChainHead());
+                    }
+                    if (call.parityHead() != null) {
+                        heads.add(call.parityHead());
+                    }
+                } else if (classified.isOk() && classified.kind() == io.xdag.chain.ext.ExtKind.BATCH) {
+                    io.xdag.chain.ext.BatchExt batch = classified.as(io.xdag.chain.ext.BatchExt.class);
+                    heads.add(batch.callsHead());
+                    if (batch.parityHead() != null) {
+                        heads.add(batch.parityHead());
+                    }
+                } else if (classified.isOk() && classified.kind() == io.xdag.chain.ext.ExtKind.ANCHOR) {
+                    io.xdag.chain.ext.AnchorExt anchor = classified.as(io.xdag.chain.ext.AnchorExt.class);
+                    if (anchor.braidHead() != null) {
+                        heads.add(anchor.braidHead());
+                    }
+                }
+                for (org.apache.tuweni.bytes.Bytes32 head : heads) {
+                    for (org.apache.tuweni.bytes.Bytes32 hash : io.xdag.chain.da.ChunkPruner.chain(head, lookup, maxChunks)) {
+                        blockStore.deleteBlockRaw(hash);
+                    }
+                }
+            }
+        }
     }
 
     enum OrphanRemoveActions {

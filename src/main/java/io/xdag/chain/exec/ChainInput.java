@@ -38,7 +38,7 @@ public record ChainInput(int index, Kind kind, Bytes32 inputHash, InputStatus l1
         Message message) {
 
     public enum Kind {
-        CALL, DEPLOY, OTHER, SYSTEM, MESSAGE
+        CALL, DEPLOY, OTHER, SYSTEM, MESSAGE, BATCH
     }
 
     /** Body of a delivered outbox entry. {@code sender} is credited, then {@code recv} runs. */

@@ -28,7 +28,7 @@ package io.xdag.chain.ext;
  * Kinds of extension blocks. The code is stored in byte 0 of the extension header field.
  */
 public enum ExtKind {
-    CALL(1), DEPLOY(2), CHUNK(3), ANCHOR(4), BOND(5), CHALLENGE(6), CLAIM(7);
+    CALL(1), DEPLOY(2), CHUNK(3), ANCHOR(4), BOND(5), CHALLENGE(6), CLAIM(7), BATCH(8);
 
     private final byte code;
 

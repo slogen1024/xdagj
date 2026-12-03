@@ -181,6 +181,14 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
     protected boolean chainSubscribeAll = false;
     protected io.xdag.chain.p2p.ChainSubscriptions chainSubscriptions =
             io.xdag.chain.p2p.ChainSubscriptions.none();
+    @Setter(AccessLevel.NONE)
+    @Getter(AccessLevel.NONE)
+    protected volatile long chainSp6ActivationHeight = Long.MAX_VALUE;
+    @Setter(AccessLevel.NONE)
+    @Getter(AccessLevel.NONE)
+    protected volatile Long chainSp6ActivationHeightOverride;
+    protected boolean chainPruneFinalizedChunks = false;
+    protected int chainExecParallelism = 1;
 
     // RandomX configuration
     protected boolean flag;
@@ -228,6 +236,17 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
     public void setChainActivationHeight(long height) {
         this.chainActivationHeightOverride = null;
         this.chainActivationHeight = height;
+    }
+
+    @Override
+    public long getChainSp6ActivationHeight() {
+        return chainSp6ActivationHeightOverride != null ? chainSp6ActivationHeightOverride : chainSp6ActivationHeight;
+    }
+
+    @Override
+    public void setChainSp6ActivationHeight(long height) {
+        this.chainSp6ActivationHeightOverride = null;
+        this.chainSp6ActivationHeight = height;
     }
 
     @Override
@@ -561,6 +580,17 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
         java.util.List<String> subscribeIds = config.hasPath("chain.subscribe")
                 ? config.getStringList("chain.subscribe") : java.util.List.of();
         chainSubscriptions = io.xdag.chain.p2p.ChainSubscriptions.parse(chainSubscribeAll, subscribeIds);
+
+        chainSp6ActivationHeightOverride = config.hasPath("chain.sp6.activation.height")
+                ? config.getLong("chain.sp6.activation.height") : null;
+        if (chainSp6ActivationHeightOverride != null && chainSp6ActivationHeightOverride < 0) {
+            throw new IllegalArgumentException(
+                    "Invalid chain.sp6.activation.height: " + chainSp6ActivationHeightOverride + " (must be >= 0)");
+        }
+        if (config.hasPath("chain.pruneFinalizedChunks")) {
+            chainPruneFinalizedChunks = config.getBoolean("chain.pruneFinalizedChunks");
+        }
+        chainExecParallelism = readNodeLocalInt(config, "chain.exec.parallelism", chainExecParallelism, 1);
 
         // The four category limits are reservations: each category is promised its own share so a
         // flood in one cannot starve another. A pool limit below their sum breaks that promise —

@@ -79,6 +79,10 @@ public class ChainL1ProcessorTest {
 
         @Override public long getChainActivationHeight() { return activation; }
         @Override public void setChainActivationHeight(long height) { activation = height; }
+        @Override public long getChainSp6ActivationHeight() { return Long.MAX_VALUE; }
+        @Override public void setChainSp6ActivationHeight(long height) { }
+        @Override public boolean isChainPruneFinalizedChunks() { return false; }
+        @Override public int getChainExecParallelism() { return 1; }
         @Override public int getChainMaxChunksPerChain() { return maxChunks; }
         @Override public int getChainMaxWasmBytes() { return maxWasm; }
         @Override public int getChainMaxInlineArgs() { return 256; }

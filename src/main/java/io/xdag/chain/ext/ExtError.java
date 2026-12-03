@@ -62,5 +62,7 @@ public enum ExtError {
     /** Reserved for the code store / SP1; not produced by the SP0a codecs. */
     CODE_UNKNOWN,
     /** A chunk block older than the paying block's previous epoch; snapshot nodes cannot be expected to hold its raw bytes. */
-    CHUNK_TOO_OLD
+    CHUNK_TOO_OLD,
+    /** BlockInfo is still present but the 512-byte body was deleted after finality. */
+    CHUNK_PRUNED
 }

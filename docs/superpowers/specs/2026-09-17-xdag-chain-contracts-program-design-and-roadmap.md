@@ -586,10 +586,10 @@ brainstorming（子项目 spec，以本文对应章节为起点）→ writing-pl
 | R2 | Chicory 版本、编译模式退化、`-Xss`（E4） | SP1-1 | SP1 spec | 解释器为仲裁真相；`WasmEngine` 可替换 |
 | R3 | SHA-256 vs blake3（E10） | SP1-2 | M3 前 | 基准决定；激活前定死 |
 | R4 | 经济参数（`minBond`、罚没比例、`maxWithdrawPerWindow` 公式）（E9/S2） | SP3 | M4 前 | SP3 经济分析 + testnet 数据 |
-| R5 | L1 存储无界增长（E7） | 运营 | testnet 观察期 | 已终局锚定前的分片载荷本地剪枝（v1 可选实现，SP0b-3 之后评估） |
+| R5 | L1 存储无界增长（E7） | 运营 | testnet 观察期 | 已终局锚定前的分片载荷本地剪枝（v1 可选实现，SP0b-3 之后评估）。规格：`2026-12-02-xdag-chain-sp6-v2-extensions-design.md` §9，代码已做，EVM 为子集 |
 | R6 | `canUseInput` 与 `AddressStore` 耦合限制锁外验签覆盖率 | SP0b-2 | SP0b-1 基线后 | 先覆盖块内公钥路径 |
-| R7 | 矿池即排序者（S3）、可组合性引力（S4） | 产品 | v2 | 反 MEV 排序模式与编织锚定留 v2 |
-| R8 | 过渡模式 `subscribeAll` 下单节点承担全部执行 | SP4/运营 | M5 | 多核并行执行不同链；testnet 负载测试 |
+| R7 | 矿池即排序者（S3）、可组合性引力（S4） | 产品 | v2 | 反 MEV 排序模式与编织锚定留 v2。规格：`2026-12-02-xdag-chain-sp6-v2-extensions-design.md` §4 与 §7，代码已做，EVM 为子集 |
+| R8 | 过渡模式 `subscribeAll` 下单节点承担全部执行 | SP4/运营 | M5 | 多核并行执行不同链；testnet 负载测试。规格：`2026-12-02-xdag-chain-sp6-v2-extensions-design.md` §10，代码已做，EVM 为子集 |
 | R9 | `unApplyBlock` 费用反向修复（SP0a 规格 G11，提交 79705de6）只修以后的回滚。没有标记能认出哪些块用过旧除数，不写费用重放工具。见过旧回滚的库留着静默偏低的发送方余额（或偏高的金库） | devnet/testnet 运维 | 主网激活前 | 已决：见过旧回滚的库重同步或从快照重灌。主网无存量。修复无条件生效，不设激活高度 |
 
 ---

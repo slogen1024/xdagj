@@ -71,10 +71,17 @@ import org.apache.tuweni.bytes.Bytes32;
  * so this cannot happen for an instance built through the public constructor.
  */
 public record CallExt(int flags, Bytes contract, int selector, long gasLimit, int argsLen, Bytes inlineArgs,
-                       Bytes32 argsChainHead) {
+                       Bytes32 argsChainHead, Bytes32 dataRoot, Bytes32 parityHead) {
 
     /** Header flag bit0: call arguments are carried by a chunk chain rather than inline. */
     public static final int FLAG_ARGS_CHAIN = 0x01;
+    /** Header flag bit1, SP6 only: the args chain has a data root and a parity chain. */
+    public static final int FLAG_DA = 0x02;
+
+    public CallExt(int flags, Bytes contract, int selector, long gasLimit, int argsLen, Bytes inlineArgs,
+            Bytes32 argsChainHead) {
+        this(flags, contract, selector, gasLimit, argsLen, inlineArgs, argsChainHead, null, null);
+    }
     /** Maximum number of inline argument bytes carried directly in the payload fields. */
     public static final int MAX_INLINE_ARGS = (XdagBlock.XDAG_BLOCK_FIELDS - 8) * ExtCodec.FIELD;
     // header, nonce, INPUT, OUTPUT, pubkey, two SIGN_OUT, ext header
@@ -103,9 +110,18 @@ public record CallExt(int flags, Bytes contract, int selector, long gasLimit, in
         if (((flags & FLAG_ARGS_CHAIN) != 0) && argsLen != 0) {
             throw new IllegalArgumentException("chained args must have argsLen 0");
         }
+        boolean da = (flags & FLAG_DA) != 0;
+        if (da && (flags & FLAG_ARGS_CHAIN) != 0 && (dataRoot == null || parityHead == null)) {
+            throw new IllegalArgumentException("DA call needs an args chain, dataRoot and parity head");
+        }
+        if (!da && (dataRoot != null || parityHead != null)) {
+            throw new IllegalArgumentException("dataRoot and parityHead require FLAG_DA");
+        }
         contract = Bytes.wrap(contract.toArray());
         inlineArgs = Bytes.wrap(inlineArgs.toArray());
         argsChainHead = argsChainHead == null ? null : Bytes32.wrap(argsChainHead.toArray());
+        dataRoot = dataRoot == null ? null : Bytes32.wrap(dataRoot.toArray());
+        parityHead = parityHead == null ? null : Bytes32.wrap(parityHead.toArray());
     }
 
     /** Returns true when the call arguments are carried by a chunk chain rather than inline. */
@@ -113,8 +129,13 @@ public record CallExt(int flags, Bytes contract, int selector, long gasLimit, in
         return (flags & FLAG_ARGS_CHAIN) != 0;
     }
 
-    /** Decodes a header/payload/links triple into a {@link CallExt}; never throws. */
+    /** v1 decode. {@link #FLAG_DA} is {@link ExtError#RESERVED_NONZERO}. */
     public static ExtResult<CallExt> decode(Bytes32 header, List<Bytes32> payload, List<Address> links) {
+        return decode(header, payload, links, false);
+    }
+
+    /** Decodes a header/payload/links triple into a {@link CallExt}; never throws. */
+    public static ExtResult<CallExt> decode(Bytes32 header, List<Bytes32> payload, List<Address> links, boolean sp6) {
         if (header == null) {
             return ExtResult.fail(ExtError.NO_EXT);
         }
@@ -136,7 +157,11 @@ public record CallExt(int flags, Bytes contract, int selector, long gasLimit, in
             return ExtResult.fail(ExtError.UNKNOWN_KIND);
         }
         int flags = ExtCodec.u8(h, 1);
-        if ((flags & ~FLAG_ARGS_CHAIN) != 0) {
+        int allowed = sp6 ? (FLAG_ARGS_CHAIN | FLAG_DA) : FLAG_ARGS_CHAIN;
+        if ((flags & ~allowed) != 0) {
+            return ExtResult.fail(ExtError.RESERVED_NONZERO);
+        }
+        if ((flags & FLAG_DA) != 0 && (flags & FLAG_ARGS_CHAIN) == 0) {
             return ExtResult.fail(ExtError.RESERVED_NONZERO);
         }
         Bytes contract = Bytes.wrap(Arrays.copyOfRange(h, 2, 22));
@@ -147,6 +172,19 @@ public record CallExt(int flags, Bytes contract, int selector, long gasLimit, in
         if ((flags & FLAG_ARGS_CHAIN) != 0) {
             if (argsLen != 0) {
                 return ExtResult.fail(ExtError.BAD_LENGTH);
+            }
+            boolean da = (flags & FLAG_DA) != 0;
+            if (da) {
+                if (payload.size() != 1 || payload.get(0) == null) {
+                    return ExtResult.fail(ExtError.PAYLOAD_COUNT_MISMATCH);
+                }
+                if (links.size() != 2) {
+                    return links.size() < 2 ? ExtResult.fail(ExtError.MISSING_LINK) : ExtResult.fail(ExtError.EXTRA_LINK);
+                }
+                Bytes32 head = Bytes32.wrap(links.get(0).getAddress().toArray());
+                Bytes32 parity = Bytes32.wrap(links.get(1).getAddress().toArray());
+                return ExtResult.ok(new CallExt(flags, contract, selector, gasLimit, 0, Bytes.EMPTY, head,
+                        payload.get(0), parity));
             }
             if (!payload.isEmpty()) {
                 return ExtResult.fail(ExtError.PAYLOAD_COUNT_MISMATCH);
@@ -187,6 +225,9 @@ public record CallExt(int flags, Bytes contract, int selector, long gasLimit, in
 
     /** Encodes the inline args as zero-padded payload fields, or none when args are chained. */
     public List<Bytes32> encodePayload() {
+        if ((flags & FLAG_DA) != 0) {
+            return List.of(dataRoot);
+        }
         return argsByChain() ? List.of() : ExtCodec.writeBytes(inlineArgs);
     }
 }

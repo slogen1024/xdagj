@@ -101,6 +101,11 @@ public interface BlockStore extends XdagLifecycle {
 
     Block getRawBlockByHash(Bytes32 hashlow);
 
+    /** Deletes the 512-byte body only. {@link BlockInfo} and the block hash stay. */
+    void deleteBlockRaw(Bytes32 hashlow);
+
+    boolean hasBlockRaw(Bytes32 hashlow);
+
     Bytes getOurBlock(int index);
 
     int getKeyIndexByHash(Bytes32 hashlow);

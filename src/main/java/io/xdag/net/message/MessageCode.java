@@ -92,7 +92,11 @@ public enum MessageCode {
     CHAIN_SNAPSHOT_REQUEST(0x1C),
     CHAIN_SNAPSHOT_REPLY(0x1D),
     CHAIN_PROOF_REQUEST(0x1E),
-    CHAIN_PROOF_REPLY(0x1F);
+    CHAIN_PROOF_REPLY(0x1F),
+
+    // Data-availability samples. Not an L1 validity input. 0x17 stays unassigned.
+    DA_SAMPLE_REQUEST(0x20),
+    DA_SAMPLE_REPLY(0x21);
 
 
     private static final MessageCode[] map = new MessageCode[256];

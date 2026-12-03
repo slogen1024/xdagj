@@ -70,11 +70,31 @@ public final class HeightTriggers {
     private final VerdictCache cache;
     private SourceVoided sourceVoided = (chain, seq, confirm) -> {
     };
+    private java.util.function.BiConsumer<byte[], Long> onFinal = (chain, seq) -> {
+    };
+    private BraidRewind braidRewind = (chains, seq) -> {
+    };
+
+    /** Rewind every non-final braid member, including the voided chain itself. */
+    public interface BraidRewind {
+        void rewind(List<byte[]> chains, long seq);
+    }
     private final List<SourceNote> voids = new ArrayList<>();
 
     /** Execution-side hook. L1 has already committed the void. */
     public interface SourceVoided {
         void onSourceVoided(byte[] srcChain, long srcSeq, long confirmHeight);
+    }
+
+    public void setBraidRewind(BraidRewind listener) {
+        this.braidRewind = listener == null ? (chains, seq) -> {
+        } : listener;
+    }
+
+    /** Runs after an anchor is marked FINAL. The default does nothing, so pruning stays off. */
+    public void setOnFinal(java.util.function.BiConsumer<byte[], Long> listener) {
+        this.onFinal = listener == null ? (chain, seq) -> {
+        } : listener;
     }
 
     public void setSourceVoided(SourceVoided listener) {
@@ -447,9 +467,76 @@ public final class HeightTriggers {
     private TriggerList.Item finalize(TriggerList.Item item, View view) {
         AnchorBody body = view.anchor(item.chain(), item.seq());
         if (body != null && body.status() == AnchorRecord.Status.CANONICAL) {
+            if (braidOpen(item, body)) {
+                return item;
+            }
             view.putAnchor(item.chain(), item.seq(), body.withStatus(AnchorRecord.Status.FINAL));
+            onFinal.accept(item.chain(), item.seq());
         }
         return item.done(0L);
+    }
+
+    /** A braid stays unfinalized until every member is present and none of them is VOIDED. */
+    private boolean braidOpen(TriggerList.Item item, AnchorBody body) {
+        if (lookup == null || body.anchorHash() == null) {
+            return false;
+        }
+        io.xdag.core.Block block = lookup.get(body.anchorHash());
+        if (block == null) {
+            return false;
+        }
+        Classified classified = ChainBlockClassifier.classify(block, true);
+        if (classified.kind() != ExtKind.ANCHOR || !classified.isOk()) {
+            return false;
+        }
+        io.xdag.chain.ext.AnchorExt ext = classified.as(io.xdag.chain.ext.AnchorExt.class);
+        if (ext.braidRoot() == null || ext.braidHead() == null) {
+            return false;
+        }
+        var assembled = ChunkChain.assemble(ext.braidHead(), lookup, 64);
+        if (!assembled.isOk()) {
+            return true;
+        }
+        var peers = io.xdag.chain.ext.Braid.parse(assembled.value().toArray());
+        if (!peers.isOk()) {
+            return true;
+        }
+        boolean voided = false;
+        for (io.xdag.chain.ext.Braid.Peer peer : peers.value()) {
+            AnchorBody member = AnchorBody.decode(store.getAnchorRaw(peer.chainId(), peer.seq()));
+            if (member == null) {
+                return true;
+            }
+            if (member.status() == AnchorRecord.Status.VOIDED) {
+                voided = true;
+            }
+        }
+        io.xdag.chain.ext.Braid.Closure closure = io.xdag.chain.ext.Braid.close(peers.value(), chainId -> {
+            AnchorBody member = AnchorBody.decode(store.getAnchorRaw(chainId, item.seq()));
+            if (member == null) {
+                return null;
+            }
+            io.xdag.core.Block peerBlock = lookup.get(member.anchorHash());
+            if (peerBlock == null) {
+                return null;
+            }
+            Classified peerClass = ChainBlockClassifier.classify(peerBlock, true);
+            return peerClass.isOk() && peerClass.kind() == ExtKind.ANCHOR
+                    ? peerClass.as(io.xdag.chain.ext.AnchorExt.class) : null;
+        });
+        if (voided) {
+            List<byte[]> back = new ArrayList<>();
+            for (io.xdag.chain.ext.Braid.Peer peer : io.xdag.chain.ext.Braid.rewind(peers.value(),
+                    chainId -> {
+                        AnchorBody member = AnchorBody.decode(store.getAnchorRaw(chainId, item.seq()));
+                        return member != null && member.status() == AnchorRecord.Status.FINAL;
+                    }, Bytes.wrap(item.chain()))) {
+                back.add(peer.chainId().toArray());
+            }
+            braidRewind.rewind(back, item.seq());
+            return true;
+        }
+        return !closure.closed();
     }
 
     private TriggerList.Item pay(TriggerList.Item item, long height, View view) {

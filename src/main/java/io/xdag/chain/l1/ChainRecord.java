@@ -41,9 +41,14 @@ import org.apache.tuweni.bytes.Bytes32;
  * accordingly by the compact constructor. {@code createBlockHash} is defensively copied.
  */
 public record ChainRecord(long createdHeight, Bytes32 createBlockHash, long gasPriceNano, long deliveryDelayD,
-                         long maxCallGas, long contractCount) {
+                         long maxCallGas, long contractCount, int vm, int order) {
 
     public static final int SIZE = 8 + 32 + 8 + 4 + 4 + 4;
+
+    public ChainRecord(long createdHeight, Bytes32 createBlockHash, long gasPriceNano, long deliveryDelayD,
+            long maxCallGas, long contractCount) {
+        this(createdHeight, createBlockHash, gasPriceNano, deliveryDelayD, maxCallGas, contractCount, 0, 0);
+    }
 
     public ChainRecord {
         Objects.requireNonNull(createBlockHash, "createBlockHash");
@@ -56,17 +61,25 @@ public record ChainRecord(long createdHeight, Bytes32 createBlockHash, long gasP
         if (contractCount < 0 || contractCount > 0xFFFFFFFFL) {
             throw new IllegalArgumentException("contractCount out of u32 range: " + contractCount);
         }
+        if ((vm != 0 && vm != 1) || (order != 0 && order != 1)) {
+            throw new IllegalArgumentException("vm/order");
+        }
         createBlockHash = Bytes32.wrap(createBlockHash.toArray());
     }
 
     public byte[] encode() {
-        byte[] a = new byte[SIZE];
+        boolean tail = vm != 0 || order != 0;
+        byte[] a = new byte[tail ? SIZE + 2 : SIZE];
         ExtCodec.putU64(a, 0, createdHeight);
         System.arraycopy(createBlockHash.toArray(), 0, a, 8, 32);
         ExtCodec.putU64(a, 40, gasPriceNano);
         ExtCodec.putU32(a, 48, deliveryDelayD);
         ExtCodec.putU32(a, 52, maxCallGas);
         ExtCodec.putU32(a, 56, contractCount);
+        if (tail) {
+            a[SIZE] = (byte) vm;
+            a[SIZE + 1] = (byte) order;
+        }
         return a;
     }
 
@@ -76,14 +89,17 @@ public record ChainRecord(long createdHeight, Bytes32 createBlockHash, long gasP
      * @throws IllegalStateException if {@code a.length != SIZE} (a corrupt or truncated record)
      */
     public static ChainRecord decode(byte[] a) {
-        if (a.length != SIZE) {
+        if (a.length != SIZE && a.length != SIZE + 2) {
             throw new IllegalStateException("corrupt chain record: expected " + SIZE + " bytes, got " + a.length);
         }
+        int vm = a.length == SIZE ? 0 : (a[SIZE] & 0xff);
+        int order = a.length == SIZE ? 0 : (a[SIZE + 1] & 0xff);
         return new ChainRecord(ExtCodec.u64(a, 0), Bytes32.wrap(Arrays.copyOfRange(a, 8, 40)), ExtCodec.u64(a, 40),
-                ExtCodec.u32(a, 48), ExtCodec.u32(a, 52), ExtCodec.u32(a, 56));
+                ExtCodec.u32(a, 48), ExtCodec.u32(a, 52), ExtCodec.u32(a, 56), vm, order);
     }
 
     public ChainRecord withContractCount(long count) {
-        return new ChainRecord(createdHeight, createBlockHash, gasPriceNano, deliveryDelayD, maxCallGas, count);
+        return new ChainRecord(createdHeight, createBlockHash, gasPriceNano, deliveryDelayD, maxCallGas, count, vm,
+                order);
     }
 }
